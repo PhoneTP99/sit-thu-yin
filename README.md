@@ -34,6 +34,13 @@ npm run build
 
 ## Current milestone
 
-Milestone 1 establishes the TypeScript domain model, 8x8 board representation,
-Red-side algebraic coordinates, and initial unit tests. Piece movement,
-starting arrangements, and complete game rules are not implemented yet.
+Milestone 4.1 adds pure pseudo-legal destination generation for all six
+Myanmar chess piece types. It checks board bounds, occupancy, and sliding paths
+without applying moves or implementing turn management, capture transitions,
+check, or king safety.
+
+The Elephant moves one adjoining diagonal square or advances one to five
+squares forward along its file. Forward movement stops at the first occupied
+square; it may capture that square only when occupied by an opponent. The
+direction is based on the established Red-perspective coordinates. This rule
+follows the Maung Maung Lwin rulebook used as the project's rules baseline.
