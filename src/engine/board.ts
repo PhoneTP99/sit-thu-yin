@@ -1,42 +1,48 @@
 import { BOARD_SIZE, type Board, type Piece, type Square } from "../types/game";
 import { fromSquare, toSquare } from "./coordinates";
-import { isPiece } from "./pieces";
+import { copyDenseArray } from "./containers";
+import { copyPiece } from "./pieces";
 
-function assertValidBoard(board: unknown): asserts board is Board {
-  if (!Array.isArray(board) || board.length !== BOARD_SIZE) {
-    throw new TypeError(`Board must contain exactly ${BOARD_SIZE} ranks`);
-  }
-
+function copyBoard(board: unknown): Board {
+  const ranks = copyDenseArray(
+    board,
+    BOARD_SIZE,
+    BOARD_SIZE,
+    `Board must contain exactly ${BOARD_SIZE} ranks`,
+  );
   const pieceIds = new Set<string>();
+  const copiedBoard: Board = [];
 
   for (let row = 0; row < BOARD_SIZE; row += 1) {
-    const rank: unknown = board[row];
-    if (!Array.isArray(rank) || rank.length !== BOARD_SIZE) {
-      throw new TypeError(
-        `Board rank ${row} must contain exactly ${BOARD_SIZE} squares`,
-      );
-    }
+    const squares = copyDenseArray(
+      ranks[row],
+      BOARD_SIZE,
+      BOARD_SIZE,
+      `Board rank ${row} must contain exactly ${BOARD_SIZE} squares`,
+    );
 
+    const copiedRank: Board[number] = [];
     for (let col = 0; col < BOARD_SIZE; col += 1) {
-      const piece: unknown = rank[col];
+      const piece = squares[col];
       if (piece === null) {
+        copiedRank.push(null);
         continue;
       }
-      if (!isPiece(piece)) {
+      const copiedPiece = copyPiece(piece);
+      if (copiedPiece === null) {
         throw new TypeError(`Invalid piece at ${toSquare(row, col)}`);
       }
-      if (pieceIds.has(piece.id)) {
-        throw new TypeError(`Board contains duplicate piece ID ${piece.id}`);
+      if (pieceIds.has(copiedPiece.id)) {
+        throw new TypeError(
+          `Board contains duplicate piece ID ${copiedPiece.id}`,
+        );
       }
-      pieceIds.add(piece.id);
+      pieceIds.add(copiedPiece.id);
+      copiedRank.push(copiedPiece);
     }
+    copiedBoard.push(copiedRank);
   }
-}
-
-function copyBoard(board: Board): Board {
-  return board.map((rank) =>
-    rank.map((piece) => (piece === null ? null : { ...piece })),
-  );
+  return copiedBoard;
 }
 
 export function createEmptyBoard(): Board {
@@ -56,35 +62,37 @@ export function listSquares(): string[] {
 }
 
 export function cloneBoard(board: Board): Board {
-  assertValidBoard(board);
   return copyBoard(board);
 }
 
 export function placePiece(board: Board, square: Square, piece: Piece): Board {
-  assertValidBoard(board);
-  if (!isPiece(piece)) {
+  const nextBoard = copyBoard(board);
+  const copiedPiece = copyPiece(piece);
+  if (copiedPiece === null) {
     throw new TypeError("Cannot place an invalid piece");
   }
 
   const { row, col } = fromSquare(square);
 
-  if (board[row][col] !== null) {
+  if (nextBoard[row][col] !== null) {
     throw new Error(`Square ${square} is occupied`);
   }
 
-  if (board.some((rank) => rank.some((placed) => placed?.id === piece.id))) {
-    throw new Error(`Piece ${piece.id} is already on the board`);
+  if (
+    nextBoard.some((rank) =>
+      rank.some((placed) => placed?.id === copiedPiece.id),
+    )
+  ) {
+    throw new Error(`Piece ${copiedPiece.id} is already on the board`);
   }
 
-  const nextBoard = copyBoard(board);
-  nextBoard[row][col] = { ...piece };
+  nextBoard[row][col] = copiedPiece;
   return nextBoard;
 }
 
 export function removePiece(board: Board, square: Square): Board {
-  assertValidBoard(board);
-  const { row, col } = fromSquare(square);
   const nextBoard = copyBoard(board);
+  const { row, col } = fromSquare(square);
   nextBoard[row][col] = null;
   return nextBoard;
 }

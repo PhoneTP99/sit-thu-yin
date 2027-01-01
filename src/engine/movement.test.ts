@@ -752,6 +752,21 @@ describe("movement API validation and purity", () => {
     ).toThrow(TypeError);
   });
 
+  it("rejects descriptor-backed malformed containers during movement preparation", () => {
+    const king = createTestPiece("king", "red");
+    const board = createEmptyBoard();
+    Object.defineProperty(board[0], "0", {
+      get() {
+        throw new Error("slot getter must not run");
+      },
+      enumerable: true,
+      configurable: true,
+    });
+
+    expect(() => getPseudoLegalMoves(board, king, "a1")).toThrow(TypeError);
+    expect(() => canMovePiece(board, king, "a1", "a2")).toThrow(TypeError);
+  });
+
   it("does not mutate the board and returns independent deterministic arrays", () => {
     const { board, pieces } = createPosition({
       type: "rook",

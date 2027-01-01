@@ -6,7 +6,7 @@ import {
 } from "../types/game";
 import { cloneBoard } from "./board";
 import { fromSquare, isInsideBoard, toSquare } from "./coordinates";
-import { isPiece } from "./pieces";
+import { copyPiece } from "./pieces";
 
 type Offset = readonly [row: number, col: number];
 
@@ -14,6 +14,11 @@ interface MovementContext {
   board: Board;
   piece: Piece;
   origin: { row: number; col: number };
+}
+
+interface BoardPosition {
+  row: number;
+  col: number;
 }
 
 const KING_OFFSETS: readonly Offset[] = [
@@ -61,7 +66,8 @@ function prepareMovement(
   destinationSquare?: Square,
 ): MovementContext | null {
   const boardSnapshot = cloneBoard(board);
-  if (!isPiece(piece)) {
+  const pieceSnapshot = copyPiece(piece);
+  if (pieceSnapshot === null) {
     throw new TypeError("Cannot generate moves for an invalid piece");
   }
 
@@ -73,9 +79,9 @@ function prepareMovement(
   const boardPiece = boardSnapshot[origin.row][origin.col];
   if (
     boardPiece === null ||
-    boardPiece.id !== piece.id ||
-    boardPiece.type !== piece.type ||
-    boardPiece.color !== piece.color
+    boardPiece.id !== pieceSnapshot.id ||
+    boardPiece.type !== pieceSnapshot.type ||
+    boardPiece.color !== pieceSnapshot.color
   ) {
     return null;
   }
@@ -100,37 +106,44 @@ function canLandOn(
 function appendStepMoves(
   board: Board,
   piece: Piece,
-  origin: { row: number; col: number },
+  origin: BoardPosition,
   offsets: readonly Offset[],
   destinations: Square[],
 ): void {
-  for (const [rowOffset, colOffset] of offsets) {
-    const row = origin.row + rowOffset;
-    const col = origin.col + colOffset;
-    if (canLandOn(board, piece, row, col)) {
-      destinations.push(toSquare(row, col));
+  for (const position of getStepPositions(origin, offsets)) {
+    if (canLandOn(board, piece, position.row, position.col)) {
+      destinations.push(toSquare(position.row, position.col));
     }
   }
 }
 
-function appendRookMoves(
+function getStepPositions(
+  origin: BoardPosition,
+  offsets: readonly Offset[],
+): BoardPosition[] {
+  const positions: BoardPosition[] = [];
+  for (const [rowOffset, colOffset] of offsets) {
+    const row = origin.row + rowOffset;
+    const col = origin.col + colOffset;
+    if (isInsideBoard(row, col)) {
+      positions.push({ row, col });
+    }
+  }
+  return positions;
+}
+
+function getRookRayPositions(
   board: Board,
-  piece: Piece,
-  origin: { row: number; col: number },
-  destinations: Square[],
-): void {
+  origin: BoardPosition,
+): BoardPosition[] {
+  const positions: BoardPosition[] = [];
   for (const [rowOffset, colOffset] of ROOK_OFFSETS) {
     let row = origin.row + rowOffset;
     let col = origin.col + colOffset;
 
     while (isInsideBoard(row, col)) {
-      const destinationPiece = board[row][col];
-      if (destinationPiece === null) {
-        destinations.push(toSquare(row, col));
-      } else {
-        if (destinationPiece.color !== piece.color) {
-          destinations.push(toSquare(row, col));
-        }
+      positions.push({ row, col });
+      if (board[row][col] !== null) {
         break;
       }
 
@@ -138,14 +151,28 @@ function appendRookMoves(
       col += colOffset;
     }
   }
+  return positions;
 }
 
-function appendElephantForwardMoves(
+function appendRookMoves(
   board: Board,
   piece: Piece,
-  origin: { row: number; col: number },
+  origin: BoardPosition,
   destinations: Square[],
 ): void {
+  for (const position of getRookRayPositions(board, origin)) {
+    if (canLandOn(board, piece, position.row, position.col)) {
+      destinations.push(toSquare(position.row, position.col));
+    }
+  }
+}
+
+function getElephantForwardPositions(
+  board: Board,
+  piece: Piece,
+  origin: BoardPosition,
+): BoardPosition[] {
+  const positions: BoardPosition[] = [];
   const rowOffset = getForwardRowOffset(piece.color);
 
   for (
@@ -159,16 +186,24 @@ function appendElephantForwardMoves(
       break;
     }
 
-    const destinationPiece = board[row][col];
-    if (destinationPiece === null) {
-      destinations.push(toSquare(row, col));
-      continue;
+    positions.push({ row, col });
+    if (board[row][col] !== null) {
+      break;
     }
+  }
+  return positions;
+}
 
-    if (destinationPiece.color !== piece.color) {
-      destinations.push(toSquare(row, col));
+function appendElephantForwardMoves(
+  board: Board,
+  piece: Piece,
+  origin: BoardPosition,
+  destinations: Square[],
+): void {
+  for (const position of getElephantForwardPositions(board, piece, origin)) {
+    if (canLandOn(board, piece, position.row, position.col)) {
+      destinations.push(toSquare(position.row, position.col));
     }
-    break;
   }
 }
 
@@ -230,6 +265,148 @@ function generateFromContext(context: MovementContext): Square[] {
   }
 
   return destinations;
+}
+
+function appendPawnAttackSquares(
+  piece: Piece,
+  origin: BoardPosition,
+  destinations: Square[],
+): void {
+  const row = origin.row + getForwardRowOffset(piece.color);
+  for (const colOffset of [-1, 1]) {
+    const col = origin.col + colOffset;
+    if (isInsideBoard(row, col)) {
+      destinations.push(toSquare(row, col));
+    }
+  }
+}
+
+function appendAttacksFromPiece(
+  board: Board,
+  piece: Piece,
+  origin: BoardPosition,
+  destinations: Square[],
+): void {
+  switch (piece.type) {
+    case "king":
+      for (const position of getStepPositions(origin, KING_OFFSETS)) {
+        destinations.push(toSquare(position.row, position.col));
+      }
+      break;
+    case "general":
+      for (const position of getStepPositions(origin, DIAGONAL_OFFSETS)) {
+        destinations.push(toSquare(position.row, position.col));
+      }
+      break;
+    case "rook":
+      for (const position of getRookRayPositions(board, origin)) {
+        destinations.push(toSquare(position.row, position.col));
+      }
+      break;
+    case "elephant":
+      for (const position of getStepPositions(origin, DIAGONAL_OFFSETS)) {
+        destinations.push(toSquare(position.row, position.col));
+      }
+      for (const position of getElephantForwardPositions(board, piece, origin)) {
+        destinations.push(toSquare(position.row, position.col));
+      }
+      break;
+    case "knight":
+      for (const position of getStepPositions(origin, KNIGHT_OFFSETS)) {
+        destinations.push(toSquare(position.row, position.col));
+      }
+      break;
+    case "pawn":
+      appendPawnAttackSquares(piece, origin, destinations);
+      break;
+  }
+}
+
+function assertPlayerColor(color: unknown): asserts color is PlayerColor {
+  if (color !== "red" && color !== "black") {
+    throw new TypeError("Attacking color must be red or black");
+  }
+}
+
+function getAttackedSquaresFromSnapshot(
+  board: Board,
+  attackingColor: PlayerColor,
+): Square[] {
+  const attackedSquares = new Set<Square>();
+  for (let row = 0; row < board.length; row += 1) {
+    for (let col = 0; col < board[row].length; col += 1) {
+      const piece = board[row][col];
+      if (piece === null || piece.color !== attackingColor) {
+        continue;
+      }
+
+      const pieceAttacks: Square[] = [];
+      appendAttacksFromPiece(board, piece, { row, col }, pieceAttacks);
+      for (const square of pieceAttacks) {
+        attackedSquares.add(square);
+      }
+    }
+  }
+  return [...attackedSquares];
+}
+
+/**
+ * Returns the unique squares geometrically attacked by a colour.
+ * Friendly occupied destinations are included; invalid boards or colours throw.
+ */
+export function getAttackedSquares(
+  board: Board,
+  attackingColor: PlayerColor,
+): Square[] {
+  assertPlayerColor(attackingColor);
+  return getAttackedSquaresFromSnapshot(cloneBoard(board), attackingColor);
+}
+
+/**
+ * Checks attacks regardless of destination occupancy. Invalid coordinates throw
+ * RangeError; invalid boards or colours throw TypeError.
+ */
+export function isSquareAttacked(
+  board: Board,
+  square: Square,
+  attackingColor: PlayerColor,
+): boolean {
+  const { row, col } = fromSquare(square);
+  assertPlayerColor(attackingColor);
+  const snapshot = cloneBoard(board);
+  return getAttackedSquaresFromSnapshot(snapshot, attackingColor).includes(
+    toSquare(row, col),
+  );
+}
+
+/**
+ * Returns whether the specified colour's sole King is attacked.
+ * Invalid boards, colours, missing Kings, or duplicate Kings throw TypeError.
+ */
+export function isKingInCheck(board: Board, color: PlayerColor): boolean {
+  assertPlayerColor(color);
+  const snapshot = cloneBoard(board);
+  let kingSquare: Square | null = null;
+
+  for (let row = 0; row < snapshot.length; row += 1) {
+    for (let col = 0; col < snapshot[row].length; col += 1) {
+      const piece = snapshot[row][col];
+      if (piece?.type !== "king" || piece.color !== color) {
+        continue;
+      }
+      if (kingSquare !== null) {
+        throw new TypeError(`Board contains multiple ${color} Kings`);
+      }
+      kingSquare = toSquare(row, col);
+    }
+  }
+
+  if (kingSquare === null) {
+    throw new TypeError(`Board does not contain a ${color} King`);
+  }
+
+  const opponent = color === "red" ? "black" : "red";
+  return getAttackedSquaresFromSnapshot(snapshot, opponent).includes(kingSquare);
 }
 
 /**

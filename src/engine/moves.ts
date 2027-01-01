@@ -8,8 +8,10 @@ import {
   type SetupGameState,
   type Square,
 } from "../types/game";
+import { cloneBoard } from "./board";
+import { copyDenseArray } from "./containers";
 import { fromSquare } from "./coordinates";
-import { canMovePiece } from "./movement";
+import { canMovePiece, isKingInCheck } from "./movement";
 import {
   assertValidPieceInventory,
   isPiece,
@@ -25,6 +27,7 @@ export type MoveErrorCode =
   | "wrong-player"
   | "friendly-destination"
   | "king-capture"
+  | "king-in-check"
   | "illegal-move"
   | "move-number-overflow";
 
@@ -123,35 +126,14 @@ function captureArray(
   expectedLength: number | null,
   maximumLength: number,
 ): InspectionResult<unknown[]> {
-  const captured = captureOwnDataProperties(value, path, true);
-  if (!captured.ok) {
-    return captured;
+  try {
+    return {
+      ok: true,
+      value: copyDenseArray(value, expectedLength, maximumLength, path),
+    };
+  } catch {
+    return inspectionFailure("invalid-state", `${path} is malformed`);
   }
-
-  const length = captured.value.get("length");
-  if (
-    typeof length !== "number" ||
-    !Number.isInteger(length) ||
-    length < 0 ||
-    length > maximumLength ||
-    (expectedLength !== null && length !== expectedLength) ||
-    captured.value.size !== length + 1
-  ) {
-    return inspectionFailure("invalid-state", `${path} has an invalid length`);
-  }
-
-  const values: unknown[] = [];
-  for (let index = 0; index < length; index += 1) {
-    const key = String(index);
-    if (!captured.value.has(key)) {
-      return inspectionFailure(
-        "invalid-state",
-        `${path} is missing index ${index}`,
-      );
-    }
-    values.push(captured.value.get(key));
-  }
-  return { ok: true, value: values };
 }
 
 function capturePiece(
@@ -568,17 +550,25 @@ export function applyMove(
     return failure("move-number-overflow", "The move number cannot be advanced");
   }
 
+  const simulatedBoard = cloneBoard(snapshot.board);
+  simulatedBoard[coordinates.value.from.row][coordinates.value.from.col] = null;
+  simulatedBoard[coordinates.value.to.row][coordinates.value.to.col] = {
+    ...movingPiece,
+  };
+  if (isKingInCheck(simulatedBoard, snapshot.activePlayer)) {
+    return failure(
+      "king-in-check",
+      "The move would leave the moving player's King in check",
+    );
+  }
+
   const capturedPieces = snapshot.capturedPieces;
   if (destinationPiece !== null) {
     capturedPieces[destinationPiece.color].push({ ...destinationPiece });
   }
-  snapshot.board[coordinates.value.from.row][coordinates.value.from.col] = null;
-  snapshot.board[coordinates.value.to.row][coordinates.value.to.col] = {
-    ...movingPiece,
-  };
 
   const nextState: GameplayState = {
-    board: snapshot.board,
+    board: simulatedBoard,
     activePlayer: snapshot.activePlayer === "red" ? "black" : "red",
     phase: "playing",
     moveNumber:

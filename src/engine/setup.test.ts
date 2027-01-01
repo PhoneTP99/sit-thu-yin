@@ -550,6 +550,92 @@ describe("setup confirmation sequence", () => {
 });
 
 describe("setup state provenance and snapshot integrity", () => {
+  it("rejects setup arrays outside the shared container boundary", () => {
+    const mutations: Array<{
+      label: string;
+      alter: (state: SetupGameState) => () => void;
+    }> = [
+      {
+        label: "board prototype",
+        alter: (state) => {
+          const board = state.board;
+          const prototype = Object.getPrototypeOf(board);
+          Object.setPrototypeOf(board, Object.create(Array.prototype));
+          return () => Object.setPrototypeOf(board, prototype);
+        },
+      },
+      {
+        label: "rank prototype",
+        alter: (state) => {
+          const rank = state.board[0];
+          const prototype = Object.getPrototypeOf(rank);
+          Object.setPrototypeOf(rank, Object.create(Array.prototype));
+          return () => Object.setPrototypeOf(rank, prototype);
+        },
+      },
+      {
+        label: "inventory prototype",
+        alter: (state) => {
+          const inventory = state.inventory.red;
+          const prototype = Object.getPrototypeOf(inventory);
+          Object.setPrototypeOf(inventory, Object.create(Array.prototype));
+          return () => Object.setPrototypeOf(inventory, prototype);
+        },
+      },
+      {
+        label: "non-enumerable board square",
+        alter: (state) => {
+          const rank = state.board[0];
+          const descriptor = Object.getOwnPropertyDescriptor(rank, "0");
+          if (!descriptor) {
+            throw new Error("Expected an own board square");
+          }
+          Object.defineProperty(rank, "0", {
+            ...descriptor,
+            enumerable: false,
+          });
+          return () => Object.defineProperty(rank, "0", descriptor);
+        },
+      },
+      {
+        label: "non-enumerable inventory entry",
+        alter: (state) => {
+          const inventory = state.inventory.red;
+          const descriptor = Object.getOwnPropertyDescriptor(inventory, "0");
+          if (!descriptor) {
+            throw new Error("Expected an own inventory entry");
+          }
+          Object.defineProperty(inventory, "0", {
+            ...descriptor,
+            enumerable: false,
+          });
+          return () => Object.defineProperty(inventory, "0", descriptor);
+        },
+      },
+    ];
+
+    for (const { label, alter } of mutations) {
+      const state = createInitialSetupState();
+      const general = state.inventory.red.find(
+        (piece) => piece.type === "general",
+      )!;
+      const restore = alter(state);
+      const before = JSON.stringify(state);
+
+      expect(
+        placeSetupPiece(state, "red", general.id, "a2"),
+        label,
+      ).toMatchObject({
+        ok: false,
+        error: { code: "invalid-state" },
+      });
+      expect(JSON.stringify(state), label).toBe(before);
+
+      restore();
+      expect(getAvailableSetupPieces(state, "red"), label).toHaveLength(8);
+    }
+  });
+
   it("rejects a changing currentPlayer getter without executing it", () => {
     const state = createInitialSetupState();
     const blackPiece = state.inventory.black.find(

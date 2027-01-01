@@ -10,6 +10,7 @@ import {
   assertValidPieceInventory,
   createPieceInventory,
 } from "./pieces";
+import { copyDenseArray } from "./containers";
 import type { Board, PieceType, PlayerColor } from "../types/game";
 
 const expectedCounts: Record<PieceType, number> = {
@@ -22,6 +23,69 @@ const expectedCounts: Record<PieceType, number> = {
 };
 
 describe("piece inventory", () => {
+  it("captures Proxy descriptor values exactly once", () => {
+    let descriptorCalls = 0;
+    const target = ["original"];
+    const changingDescriptor = new Proxy(target, {
+      getOwnPropertyDescriptor(array, key) {
+        if (key === "0") {
+          descriptorCalls += 1;
+          return {
+            value: `captured-${descriptorCalls}`,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          };
+        }
+        return Reflect.getOwnPropertyDescriptor(array, key);
+      },
+    });
+
+    const snapshot = copyDenseArray(
+      changingDescriptor,
+      1,
+      1,
+      "test array",
+    );
+
+    expect(snapshot).toEqual(["captured-1"]);
+    expect(descriptorCalls).toBe(1);
+  });
+
+  it("normalizes a descriptor trap throwing a Proxy with a throwing prototype trap", () => {
+    let prototypeTrapCalls = 0;
+    const secondaryError = new Error("secondary prototype trap error");
+    const thrownProxy = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          prototypeTrapCalls += 1;
+          throw secondaryError;
+        },
+      },
+    );
+    const target = ["unchanged"];
+    const input = new Proxy(target, {
+      getOwnPropertyDescriptor(array, key) {
+        if (key === "0") {
+          throw thrownProxy;
+        }
+        return Reflect.getOwnPropertyDescriptor(array, key);
+      },
+    });
+    let snapshot: unknown[] | undefined;
+
+    expect(() => {
+      snapshot = copyDenseArray(input, 1, 1, "test array");
+    }).toThrowError(
+      new TypeError("test array could not be safely inspected"),
+    );
+
+    expect(prototypeTrapCalls).toBe(0);
+    expect(snapshot).toBeUndefined();
+    expect(target).toEqual(["unchanged"]);
+  });
+
   it.each(["red", "black"] as const)(
     "creates the correct inventory for %s",
     (color: PlayerColor) => {
@@ -73,6 +137,58 @@ describe("piece inventory", () => {
     );
     expect(() => assertValidPieceInventory(red, "black")).toThrow(TypeError);
   });
+
+  it("rejects accessor, sparse, extra-property, and throwing Proxy inventories", () => {
+    let getterCalls = 0;
+    const accessorInventory = createPieceInventory("red");
+    Object.defineProperty(accessorInventory, "0", {
+      get() {
+        getterCalls += 1;
+        return createPieceInventory("red")[0];
+      },
+      enumerable: true,
+      configurable: true,
+    });
+
+    const sparseInventory = createPieceInventory("red");
+    delete sparseInventory[2];
+    const extraPropertyInventory = createPieceInventory("red");
+    Object.defineProperty(extraPropertyInventory, "extra", {
+      value: true,
+      enumerable: true,
+    });
+    const customPrototypeInventory = createPieceInventory("red");
+    Object.setPrototypeOf(
+      customPrototypeInventory,
+      Object.create(Array.prototype),
+    );
+
+    const proxyTarget = createPieceInventory("red");
+    const throwingProxy = new Proxy(proxyTarget, {
+      ownKeys() {
+        throw new Error("hostile ownKeys trap");
+      },
+    });
+    const beforeProxyInspection = proxyTarget.map((piece) => piece.id);
+
+    expect(() => assertValidPieceInventory(accessorInventory, "red")).toThrow(
+      TypeError,
+    );
+    expect(getterCalls).toBe(0);
+    expect(() => assertValidPieceInventory(sparseInventory, "red")).toThrow(
+      TypeError,
+    );
+    expect(() =>
+      assertValidPieceInventory(extraPropertyInventory, "red"),
+    ).toThrow(TypeError);
+    expect(() =>
+      assertValidPieceInventory(customPrototypeInventory, "red"),
+    ).toThrow(TypeError);
+    expect(() => assertValidPieceInventory(throwingProxy, "red")).toThrow(
+      TypeError,
+    );
+    expect(proxyTarget.map((piece) => piece.id)).toEqual(beforeProxyInspection);
+  });
 });
 
 describe("board model", () => {
@@ -111,6 +227,102 @@ describe("board model", () => {
       expect(() => placePiece(board, "a1", piece)).toThrow(TypeError);
       expect(() => removePiece(board, "a1")).toThrow(TypeError);
     }
+  });
+
+  it("rejects accessor-backed rows and slots without invoking getters", () => {
+    let rowGetterCalls = 0;
+    const accessorRowBoard = createEmptyBoard();
+    Object.defineProperty(accessorRowBoard, "0", {
+      get() {
+        rowGetterCalls += 1;
+        return createEmptyBoard()[0];
+      },
+      enumerable: true,
+      configurable: true,
+    });
+
+    let slotGetterCalls = 0;
+    const accessorSlotBoard = createEmptyBoard();
+    Object.defineProperty(accessorSlotBoard[0], "0", {
+      get() {
+        slotGetterCalls += 1;
+        return null;
+      },
+      enumerable: true,
+      configurable: true,
+    });
+
+    for (const board of [accessorRowBoard, accessorSlotBoard]) {
+      expect(() => cloneBoard(board)).toThrow(TypeError);
+      expect(() => placePiece(board, "a1", createPieceInventory("red")[0])).toThrow(
+        TypeError,
+      );
+      expect(() => removePiece(board, "a1")).toThrow(TypeError);
+    }
+    expect(rowGetterCalls).toBe(0);
+    expect(slotGetterCalls).toBe(0);
+  });
+
+  it("rejects unexpected properties, sparse ranks, and non-ordinary arrays", () => {
+    const extraBoardProperty = createEmptyBoard();
+    Object.defineProperty(extraBoardProperty, "extra", {
+      value: true,
+      enumerable: true,
+    });
+
+    const extraRankProperty = createEmptyBoard();
+    Object.defineProperty(extraRankProperty[0], "extra", {
+      value: true,
+      enumerable: true,
+    });
+
+    const missingRank = createEmptyBoard();
+    delete missingRank[2];
+    const missingSquare = createEmptyBoard();
+    delete missingSquare[0][2];
+    const customPrototype = createEmptyBoard();
+    Object.setPrototypeOf(customPrototype, Object.create(Array.prototype));
+    const [piece] = createPieceInventory("red");
+
+    for (const board of [
+      extraBoardProperty,
+      extraRankProperty,
+      missingRank,
+      missingSquare,
+      customPrototype,
+    ]) {
+      expect(() => cloneBoard(board)).toThrow(TypeError);
+      expect(() => placePiece(board, "a1", piece)).toThrow(TypeError);
+      expect(() => removePiece(board, "a1")).toThrow(TypeError);
+    }
+  });
+
+  it("rejects throwing board and rank Proxy traps without mutating their targets", () => {
+    const boardTarget = createEmptyBoard();
+    const throwingBoard = new Proxy(boardTarget, {
+      ownKeys() {
+        throw new Error("hostile board ownKeys trap");
+      },
+    });
+
+    const rankTarget = createEmptyBoard()[0];
+    const throwingRank = new Proxy(rankTarget, {
+      getOwnPropertyDescriptor(target, key) {
+        if (key === "0") {
+          throw new Error("hostile rank descriptor trap");
+        }
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    const rankProxyBoard = createEmptyBoard();
+    rankProxyBoard[0] = throwingRank;
+
+    expect(() => cloneBoard(throwingBoard)).toThrow(TypeError);
+    expect(() => cloneBoard(rankProxyBoard)).toThrow(TypeError);
+    expect(boardTarget).toHaveLength(8);
+    expect(boardTarget.every((rank) => rank.length === 8)).toBe(true);
+    expect(rankTarget).toHaveLength(8);
+    expect(rankTarget.every((square) => square === null)).toBe(true);
   });
 
   it("places and removes a piece without changing the source board", () => {

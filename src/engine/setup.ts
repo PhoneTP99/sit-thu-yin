@@ -8,6 +8,7 @@ import {
   type Square,
 } from "../types/game";
 import { cloneBoard, placePiece, removePiece } from "./board";
+import { copyDenseArray } from "./containers";
 import { fromSquare, toSquare } from "./coordinates";
 import { assertValidPieceInventory, isPiece } from "./pieces";
 import { createInitialGameState } from "./game";
@@ -101,13 +102,12 @@ function copySetupProgress(setup: SetupProgress): SetupProgress {
 function captureOwnDataProperties(
   value: unknown,
   path: string,
-  expectArray: boolean,
 ): CapturedPropertiesResult {
   try {
     if (
       typeof value !== "object" ||
       value === null ||
-      Array.isArray(value) !== expectArray
+      Array.isArray(value)
     ) {
       return {
         ok: false,
@@ -148,7 +148,7 @@ function captureRecord(
   path: string,
   requiredKeys: readonly string[],
 ): CapturedPropertiesResult {
-  const captured = captureOwnDataProperties(value, path, false);
+  const captured = captureOwnDataProperties(value, path);
   if (!captured.ok) {
     return captured;
   }
@@ -169,32 +169,20 @@ function captureArray(
   path: string,
   expectedLength: number,
 ): { ok: true; value: unknown[] } | { ok: false; error: SetupError } {
-  const captured = captureOwnDataProperties(value, path, true);
-  if (!captured.ok) {
-    return captured;
-  }
-  if (
-    captured.value.size !== expectedLength + 1 ||
-    captured.value.get("length") !== expectedLength
-  ) {
+  try {
+    return {
+      ok: true,
+      value: copyDenseArray(value, expectedLength, expectedLength, path),
+    };
+  } catch (error) {
     return {
       ok: false,
-      error: makeError("invalid-state", `${path} has an invalid length`),
+      error: makeError(
+        "invalid-state",
+        error instanceof Error ? error.message : `${path} is malformed`,
+      ),
     };
   }
-
-  const values: unknown[] = [];
-  for (let index = 0; index < expectedLength; index += 1) {
-    const key = String(index);
-    if (!captured.value.has(key)) {
-      return {
-        ok: false,
-        error: makeError("invalid-state", `${path} is missing index ${index}`),
-      };
-    }
-    values.push(captured.value.get(key));
-  }
-  return { ok: true, value: values };
 }
 
 function capturePiece(value: unknown, path: string):

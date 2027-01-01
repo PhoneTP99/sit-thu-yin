@@ -6,7 +6,11 @@ import {
   createGameplayState,
   type GameplayResult,
 } from "./moves";
-import { canMovePiece } from "./movement";
+import {
+  getAttackedSquares,
+  isKingInCheck,
+  isSquareAttacked,
+} from "./movement";
 import {
   confirmPlayerSetup,
   createInitialSetupState,
@@ -32,6 +36,14 @@ const OTHER_PIECE_SQUARES: Record<PlayerColor, readonly Square[]> = {
   black: ["a7", "b7", "c7", "d7", "e7", "f7"],
 };
 
+interface SetupOverrides {
+  kingSquare?: Square;
+  generalSquare?: Square;
+  rookSquares?: readonly Square[];
+  elephantSquares?: readonly Square[];
+  knightSquares?: readonly Square[];
+}
+
 function unwrapSetup(result: SetupResult): SetupGameState {
   if (!result.ok) {
     throw new Error(result.error.message);
@@ -49,31 +61,58 @@ function unwrapGameplay(result: GameplayResult): GameplayState {
 function completePlayerSetup(
   initialState: SetupGameState,
   player: PlayerColor,
+  overrides: SetupOverrides = {},
 ): SetupGameState {
   let rookIndex = 0;
   let otherPieceIndex = 0;
+  let elephantIndex = 0;
+  let knightIndex = 0;
   let state = initialState;
 
   for (const piece of getAvailableSetupPieces(state, player)) {
-    const square =
-      piece.type === "rook"
-        ? ROOK_SQUARES[player][rookIndex++]
-        : OTHER_PIECE_SQUARES[player][otherPieceIndex++];
+    let square: Square;
+    if (piece.type === "rook") {
+      square =
+        overrides.rookSquares?.[rookIndex] ?? ROOK_SQUARES[player][rookIndex];
+      rookIndex += 1;
+    } else {
+      const defaultSquare = OTHER_PIECE_SQUARES[player][otherPieceIndex++];
+      square =
+        piece.type === "king"
+          ? overrides.kingSquare ?? defaultSquare
+          : piece.type === "general"
+            ? overrides.generalSquare ?? defaultSquare
+            : piece.type === "elephant"
+              ? overrides.elephantSquares?.[elephantIndex++] ?? defaultSquare
+              : piece.type === "knight"
+                ? overrides.knightSquares?.[knightIndex++] ?? defaultSquare
+                : defaultSquare;
+    }
     state = unwrapSetup(placeSetupPiece(state, player, piece.id, square));
   }
 
   return state;
 }
 
-function createStartedSetupState(): SetupGameState {
-  let state = completePlayerSetup(createInitialSetupState(), "red");
+function createStartedSetupState(
+  overrides: Partial<Record<PlayerColor, SetupOverrides>> = {},
+): SetupGameState {
+  let state = completePlayerSetup(
+    createInitialSetupState(),
+    "red",
+    overrides.red,
+  );
   state = unwrapSetup(confirmPlayerSetup(state, "red"));
-  state = completePlayerSetup(state, "black");
+  state = completePlayerSetup(state, "black", overrides.black);
   return unwrapSetup(confirmPlayerSetup(state, "black"));
 }
 
-function createPlayingState(): GameplayState {
-  return unwrapGameplay(createGameplayState(createStartedSetupState()));
+function createPlayingState(
+  overrides: Partial<Record<PlayerColor, SetupOverrides>> = {},
+): GameplayState {
+  return unwrapGameplay(
+    createGameplayState(createStartedSetupState(overrides)),
+  );
 }
 
 function pieceAt(
@@ -90,6 +129,41 @@ function move(
   to: Square,
 ): GameplayState {
   return unwrapGameplay(applyMove(state, from, to));
+}
+
+function createRedRookCheckState(): GameplayState {
+  let state = createPlayingState();
+  state = move(state, "b3", "b4");
+  state = move(state, "a5", "b4");
+  state = move(state, "a3", "b4");
+  return move(state, "a7", "b8");
+}
+
+function createRedKingCaptureCheckState(): GameplayState {
+  let state = createPlayingState();
+  state = move(state, "a3", "a4");
+  state = move(state, "a7", "b8");
+  state = move(state, "a4", "b5");
+  state = move(state, "a5", "a4");
+  state = move(state, "d2", "e3");
+  state = move(state, "a4", "a3");
+  state = move(state, "b2", "a3");
+  return move(state, "a8", "a3");
+}
+
+function createBlackRookCheckState(): GameplayState {
+  let state = createPlayingState({
+    black: {
+      kingSquare: "h8",
+      generalSquare: "g8",
+      rookSquares: ["a8", "b8"],
+    },
+  });
+  state = move(state, "h4", "h5");
+  state = move(state, "a5", "a4");
+  state = move(state, "h5", "g6");
+  state = move(state, "e6", "e5");
+  return move(state, "h1", "h6");
 }
 
 function expectBoardDimensions(board: GameplayState["board"]): void {
@@ -243,7 +317,7 @@ describe("move execution", () => {
       .toBe(false);
   });
 
-  it("rejects a pseudo-legal King capture without changing the state", () => {
+  it("rejects a move that ignores a Rook check without changing the state", () => {
     let state = createPlayingState();
     state = move(state, "a2", "b1");
     state = move(state, "a7", "b8");
@@ -252,21 +326,20 @@ describe("move execution", () => {
     state = move(state, "a4", "b5");
     state = move(state, "e6", "e5");
     state = move(state, "a1", "a5");
-    state = move(state, "e7", "g8");
     const stateSnapshot = JSON.stringify(state);
 
-    const result = applyMove(state, "a5", "a7");
+    const result = applyMove(state, "e7", "g8");
 
     expect(result).toMatchObject({
       ok: false,
-      error: { code: "king-capture" },
+      error: { code: "king-in-check" },
     });
-    expect(state.activePlayer).toBe("red");
-    expect(state.moveNumber).toBe(5);
+    expect(state.activePlayer).toBe("black");
+    expect(state.moveNumber).toBe(4);
     expect(JSON.stringify(state)).toBe(stateSnapshot);
   });
 
-  it("allows a pseudo-legal move that leaves the moving player's King exposed", () => {
+  it("rejects a Red move that exposes its King through a discovered Rook attack", () => {
     let state = createPlayingState();
     state = move(state, "a3", "a4");
     state = move(state, "a7", "b8");
@@ -276,18 +349,339 @@ describe("move execution", () => {
     state = move(state, "a4", "a3");
     state = move(state, "b2", "a3");
     state = move(state, "e7", "g8");
+    const snapshot = JSON.stringify(state);
 
-    const next = move(state, "a3", "b2");
-    const blackRook = pieceAt(next, "a8");
-    if (blackRook === null) {
-      throw new Error("Expected the Black Rook on a8");
-    }
+    const result = applyMove(state, "a3", "b2");
 
-    expect(canMovePiece(next.board, blackRook, "a8", "a2")).toBe(true);
-    expect(pieceAt(next, "a2")).toMatchObject({
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(JSON.stringify(state)).toBe(snapshot);
+  });
+
+  it("rejects a Black capture that exposes its King to a Rook", () => {
+    let state = createPlayingState({
+      black: {
+        kingSquare: "h8",
+        generalSquare: "g8",
+        rookSquares: ["a8", "b8"],
+      },
+    });
+    state = move(state, "h4", "h5");
+    state = move(state, "a5", "a4");
+    state = move(state, "h5", "g6");
+    state = move(state, "f7", "e5");
+    state = move(state, "g4", "g5");
+    const snapshot = JSON.stringify(state);
+
+    expect(applyMove(state, "h6", "g5")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(JSON.stringify(state)).toBe(snapshot);
+  });
+
+  it("rejects discovered check through Red and Black Elephant forward rays", () => {
+    let redState = createPlayingState({
+      red: { kingSquare: "e2", knightSquares: ["g2", "h2"] },
+      black: {
+        elephantSquares: ["e8", "d7"],
+        knightSquares: ["g7", "f7"],
+      },
+    });
+    redState = move(redState, "e2", "e3");
+    redState = move(redState, "a5", "a4");
+    redState = move(redState, "c3", "c4");
+    redState = move(redState, "b5", "b4");
+    redState = move(redState, "c4", "d5");
+    redState = move(redState, "e6", "d5");
+    redState = move(redState, "e4", "e5");
+    redState = move(redState, "h6", "h5");
+
+    // Black's Elephant on e8 is five squares from the Red King on e3.
+    // The pawn on e5 still blocks its ray until Red attempts e5xf6.
+    expect(redState.activePlayer).toBe("red");
+    expect(pieceAt(redState, "e3")).toMatchObject({
       type: "king",
       color: "red",
     });
+    expect(pieceAt(redState, "e5")).toMatchObject({
+      type: "pawn",
+      color: "red",
+    });
+    expect(pieceAt(redState, "f6")).toMatchObject({
+      type: "pawn",
+      color: "black",
+    });
+    expect(isKingInCheck(redState.board, "red")).toBe(false);
+    expect(getAttackedSquares(redState.board, "black")).not.toContain("e3");
+    expect(pieceAt(redState, "e8")).toMatchObject({
+      type: "elephant",
+      color: "black",
+    });
+    const redSnapshot = JSON.stringify(redState);
+    expect(applyMove(redState, "e5", "f6")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(JSON.stringify(redState)).toBe(redSnapshot);
+
+    let blackState = createPlayingState({
+      red: {
+        elephantSquares: ["e2", "d2"],
+        knightSquares: ["g2", "h2"],
+      },
+      black: {
+        kingSquare: "e7",
+        knightSquares: ["g7", "f7"],
+      },
+    });
+    blackState = move(blackState, "a3", "a4");
+    blackState = move(blackState, "g7", "f5");
+    blackState = move(blackState, "e4", "f5");
+
+    // Red's Elephant on e2 reaches the Black King on e7 in five squares.
+    // Black's pawn on e6 blocks the ray until it captures the Red pawn on f5.
+    expect(blackState.activePlayer).toBe("black");
+    expect(pieceAt(blackState, "e6")).toMatchObject({
+      type: "pawn",
+      color: "black",
+    });
+    expect(pieceAt(blackState, "f5")).toMatchObject({
+      type: "pawn",
+      color: "red",
+    });
+    expect(isKingInCheck(blackState.board, "black")).toBe(false);
+    expect(getAttackedSquares(blackState.board, "red")).toContain("e6");
+    expect(getAttackedSquares(blackState.board, "red")).not.toContain("e7");
+    expect(pieceAt(blackState, "e2")).toMatchObject({
+      type: "elephant",
+      color: "red",
+    });
+    const blackSnapshot = JSON.stringify(blackState);
+    expect(applyMove(blackState, "e6", "f5")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(JSON.stringify(blackState)).toBe(blackSnapshot);
+  });
+
+  it("evaluates both attacks in a double-check position", () => {
+    let state = createPlayingState({
+      red: { kingSquare: "e2", knightSquares: ["g2", "h2"] },
+      black: {
+        rookSquares: ["a8", "e8"],
+        knightSquares: ["g7", "f7"],
+      },
+    });
+    state = move(state, "e4", "d5");
+    state = move(state, "a5", "a4");
+    state = move(state, "e2", "e3");
+    state = move(state, "b5", "b4");
+    state = move(state, "e3", "e4");
+    state = move(state, "h6", "h5");
+    state = move(state, "f4", "f5");
+    state = move(state, "a7", "a6");
+    state = move(state, "c3", "c4");
+    state = move(state, "e6", "d5");
+
+    // The Rook on e8 attacks down the cleared e-file; the Black pawn on d5
+    // attacks e4 diagonally. Each attacker independently reaches the King.
+    expect(state.activePlayer).toBe("red");
+    expect(pieceAt(state, "e4")).toMatchObject({ type: "king", color: "red" });
+    expect(pieceAt(state, "e8")).toMatchObject({ type: "rook", color: "black" });
+    expect(pieceAt(state, "d5")).toMatchObject({ type: "pawn", color: "black" });
+    expect(isKingInCheck(state.board, "red")).toBe(true);
+    expect(getAttackedSquares(state.board, "black")).toContain("e4");
+
+    const rookOnlyBoard = cloneBoard(state.board);
+    for (let row = 0; row < rookOnlyBoard.length; row += 1) {
+      for (let col = 0; col < rookOnlyBoard[row].length; col += 1) {
+        const piece = rookOnlyBoard[row][col];
+        if (piece?.color === "black" && (row !== 0 || col !== 4)) {
+          rookOnlyBoard[row][col] = null;
+        }
+      }
+    }
+    expect(getAttackedSquares(rookOnlyBoard, "black")).toContain("e4");
+
+    const pawnOnlyBoard = cloneBoard(state.board);
+    for (let row = 0; row < pawnOnlyBoard.length; row += 1) {
+      for (let col = 0; col < pawnOnlyBoard[row].length; col += 1) {
+        const piece = pawnOnlyBoard[row][col];
+        if (piece?.color === "black" && (row !== 3 || col !== 3)) {
+          pawnOnlyBoard[row][col] = null;
+        }
+      }
+    }
+    expect(getAttackedSquares(pawnOnlyBoard, "black")).toContain("e4");
+
+    const snapshot = JSON.stringify(state);
+    // e4-e5 leaves the King on the Rook's e-file after escaping the pawn attack.
+    expect(pieceAt(state, "e5")).toBeNull();
+    expect(applyMove(state, "e4", "e5")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(JSON.stringify(state)).toBe(snapshot);
+    expect(isSquareAttacked(state.board, "e5", "black")).toBe(true);
+    expect(isSquareAttacked(state.board, "f4", "black")).toBe(false);
+
+    const safe = move(state, "e4", "f4");
+    expect(pieceAt(safe, "f4")).toMatchObject({ type: "king", color: "red" });
+    expect(getAttackedSquares(safe.board, "black")).not.toContain("f4");
+    expect(isKingInCheck(safe.board, "red")).toBe(false);
+    expect(JSON.stringify(state)).toBe(snapshot);
+  });
+
+  it("rejects a King move attacked by an enemy Knight pinned to its King", () => {
+    let state = createPlayingState({
+      red: {
+        kingSquare: "g2",
+        rookSquares: ["e1", "h1"],
+        knightSquares: ["a2", "f2"],
+      },
+      black: {
+        kingSquare: "e7",
+        knightSquares: ["d8", "f7"],
+      },
+    });
+    state = move(state, "e4", "d5");
+    state = move(state, "f7", "e5");
+    state = move(state, "g4", "g5");
+    state = move(state, "e6", "d5");
+    state = move(state, "g2", "g3");
+    state = move(state, "a5", "a4");
+
+    // The Rook on e1 pins the Black Knight on e5 against the Black King on e7.
+    // Despite that pin, the Knight attacks g4, which the Red King tries to enter.
+    expect(pieceAt(state, "e1")).toMatchObject({ type: "rook", color: "red" });
+    expect(pieceAt(state, "e5")).toMatchObject({
+      type: "knight",
+      color: "black",
+    });
+    expect(pieceAt(state, "e7")).toMatchObject({ type: "king", color: "black" });
+    expect(
+      ["e2", "e3", "e4", "e6"].every((square) => pieceAt(state, square) === null),
+    ).toBe(true);
+    expect(state.activePlayer).toBe("red");
+    expect(isKingInCheck(state.board, "red")).toBe(false);
+    expect(isSquareAttacked(state.board, "g4", "black")).toBe(true);
+
+    const snapshot = JSON.stringify(state);
+    expect(applyMove(state, "g3", "g4")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(JSON.stringify(state)).toBe(snapshot);
+  });
+
+  it("requires a Red response to check and permits blocking the Rook line", () => {
+    const state = createRedRookCheckState();
+    expect(isKingInCheck(state.board, "red")).toBe(true);
+    const snapshot = JSON.stringify(state);
+
+    expect(applyMove(state, "e2", "g3")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(applyMove(state, "a2", "a3")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(JSON.stringify(state)).toBe(snapshot);
+
+    const next = move(state, "b2", "a3");
+    expect(isKingInCheck(next.board, "red")).toBe(false);
+  });
+
+  it("allows a King to capture an undefended checking Rook", () => {
+    const state = createRedKingCaptureCheckState();
+    const rook = pieceAt(state, "a3");
+    if (rook === null) {
+      throw new Error("Expected the Black Rook checking the Red King");
+    }
+    expect(isKingInCheck(state.board, "red")).toBe(true);
+
+    const next = move(state, "a2", "a3");
+
+    expect(pieceAt(next, "a2")).toBeNull();
+    expect(pieceAt(next, "a3")).toMatchObject({
+      type: "king",
+      color: "red",
+    });
+    expect(next.capturedPieces.black).toContainEqual(rook);
+    expect(isKingInCheck(next.board, "red")).toBe(false);
+  });
+
+  it("rejects a King capture when the destination is defended", () => {
+    let state = createPlayingState();
+    state = move(state, "b3", "b4");
+    state = move(state, "a5", "b4");
+    state = move(state, "a3", "a4");
+    state = move(state, "a7", "b8");
+    state = move(state, "a4", "a5");
+    state = move(state, "a8", "a5");
+    state = move(state, "b2", "a3");
+    state = move(state, "a5", "a3");
+    const snapshot = JSON.stringify(state);
+
+    expect(isKingInCheck(state.board, "red")).toBe(true);
+    expect(applyMove(state, "a2", "a3")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(JSON.stringify(state)).toBe(snapshot);
+  });
+
+  it("requires a Black response to check and permits blocking with the General", () => {
+    const state = createBlackRookCheckState();
+    expect(isKingInCheck(state.board, "black")).toBe(true);
+    const snapshot = JSON.stringify(state);
+
+    expect(applyMove(state, "e5", "f4")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(applyMove(state, "h8", "h7")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(JSON.stringify(state)).toBe(snapshot);
+
+    const blocked = move(state, "g8", "h7");
+    expect(isKingInCheck(blocked.board, "black")).toBe(false);
+
+    const escaped = move(state, "h8", "g7");
+    expect(isKingInCheck(escaped.board, "black")).toBe(false);
+  });
+
+  it("prevents a King from moving adjacent to the opposing King", () => {
+    let state = createPlayingState({
+      red: { kingSquare: "b2", generalSquare: "a2" },
+      black: { generalSquare: "c8" },
+    });
+    state = move(state, "e4", "e5");
+    state = move(state, "a7", "b8");
+    state = move(state, "e2", "g3");
+    state = move(state, "b8", "b7");
+    state = move(state, "d2", "e1");
+    state = move(state, "b7", "c6");
+    state = move(state, "c3", "c4");
+    state = move(state, "d5", "c4");
+    state = move(state, "a3", "a4");
+    state = move(state, "c6", "d5");
+    state = move(state, "b3", "b4");
+    state = move(state, "d5", "d4");
+    const snapshot = JSON.stringify(state);
+
+    expect(isKingInCheck(state.board, "red")).toBe(false);
+    expect(applyMove(state, "b2", "c3")).toMatchObject({
+      ok: false,
+      error: { code: "king-in-check" },
+    });
+    expect(JSON.stringify(state)).toBe(snapshot);
   });
 });
 

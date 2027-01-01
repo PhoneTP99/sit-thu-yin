@@ -34,20 +34,33 @@ npm run build
 
 ## Current milestone
 
-Milestone 4.2 adds `createGameplayState` and `applyMove` to execute turns from
-a setup-engine-validated playing state. `GameplayState` is distinct from
-`SetupGameState`: it contains the board, active player, phase, move number, and
-captured pieces grouped by their original color, without carrying setup
-inventory into gameplay.
+Milestone 4.3 adds attack queries (`getAttackedSquares`,
+`isSquareAttacked`, and `isKingInCheck`) alongside the pseudo-legal movement
+API. Attacks follow Sit Thu Yin movement: Pawn attacks are diagonal even onto
+empty or friendly-occupied squares, and Rooks and Elephants include the first
+occupied square before stopping. Elephant forward attacks are limited to five
+squares and follow the piece's colour direction.
 
-The move number counts completed Red/Black turns. It starts at 1, remains 1
-after Red moves, and increments after Black moves. Move validation reuses the
-pseudo-legal movement engine, switches turns, and records captured pieces with
-their original IDs, types, and colors. It rejects King captures.
+`applyMove` reuses pseudo-legal movement validation, simulates each candidate
+on a separate board, and rejects moves that leave the moving player's King in
+check. This prevents exposed-King moves, handles discovered attacks, and
+requires a player in check to resolve it. The attack calculation does not
+recursively invoke move validation. Kings cannot move onto attacked squares or
+adjacent to the opposing King; capturing an opposing King remains prohibited.
 
-Movement remains pseudo-legal: check detection, king safety, checkmate,
-stalemate, promotion, and draws are not implemented. Moves that expose the
-moving player's King are not filtered.
+The move number counts completed Red/Black turns: it starts at 1, remains 1
+after Red moves, and increments after Black moves. Gameplay captures preserve
+the captured piece's original identity.
+
+Movement generation by itself remains pseudo-legal; `applyMove` adds King
+safety but does not implement checkmate, stalemate, promotion, draw detection,
+castling, en passant, AI, or gameplay UI.
+
+Board ranks, squares, and piece inventories are validated from own data
+property descriptors before the engine uses a snapshot. JavaScript Proxy
+reflection can execute user traps; the engine converts inspection exceptions
+into validation failures, but cannot prevent trap side effects or guarantee
+that every Proxy is detected.
 
 The Elephant moves one adjoining diagonal square or advances one to five
 squares forward along its file. Forward movement stops at the first occupied
