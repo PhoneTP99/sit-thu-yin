@@ -34,10 +34,20 @@ npm run build
 
 ## Current milestone
 
-Milestone 4.1 adds pure pseudo-legal destination generation for all six
-Myanmar chess piece types. It checks board bounds, occupancy, and sliding paths
-without applying moves or implementing turn management, capture transitions,
-check, or king safety.
+Milestone 4.2 adds `createGameplayState` and `applyMove` to execute turns from
+a setup-engine-validated playing state. `GameplayState` is distinct from
+`SetupGameState`: it contains the board, active player, phase, move number, and
+captured pieces grouped by their original color, without carrying setup
+inventory into gameplay.
+
+The move number counts completed Red/Black turns. It starts at 1, remains 1
+after Red moves, and increments after Black moves. Move validation reuses the
+pseudo-legal movement engine, switches turns, and records captured pieces with
+their original IDs, types, and colors. It rejects King captures.
+
+Movement remains pseudo-legal: check detection, king safety, checkmate,
+stalemate, promotion, and draws are not implemented. Moves that expose the
+moving player's King are not filtered.
 
 The Elephant moves one adjoining diagonal square or advances one to five
 squares forward along its file. Forward movement stops at the first occupied

@@ -64,6 +64,16 @@ export interface SetupGameState extends GameState {
   setup: SetupProgress;
 }
 
+export type CapturedPieceCollections = Record<PlayerColor, Piece[]>;
+
+export interface GameplayState {
+  board: Board;
+  activePlayer: PlayerColor;
+  phase: "playing" | "finished";
+  moveNumber: number;
+  capturedPieces: CapturedPieceCollections;
+}
+
 export const BOARD_SIZE = 8;
 
 export const PIECE_INVENTORY: readonly PieceType[] = [
