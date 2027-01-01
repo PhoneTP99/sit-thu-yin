@@ -55,6 +55,15 @@ export interface GameState {
   inventory: PieceInventory;
 }
 
+export interface SetupProgress {
+  currentPlayer: PlayerColor | null;
+  confirmed: Readonly<Record<PlayerColor, boolean>>;
+}
+
+export interface SetupGameState extends GameState {
+  setup: SetupProgress;
+}
+
 export const BOARD_SIZE = 8;
 
 export const PIECE_INVENTORY: readonly PieceType[] = [
