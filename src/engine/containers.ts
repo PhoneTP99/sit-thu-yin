@@ -1,6 +1,16 @@
 class InvalidContainerError extends TypeError {}
 class InvalidContainerLengthError extends RangeError {}
 
+export interface CapturedObjectGraph {
+  readonly nodes: readonly {
+    readonly object: object;
+    readonly properties: ReadonlyMap<
+      PropertyKey,
+      PropertyDescriptor & { value: unknown }
+    >;
+  }[];
+}
+
 function isDataProperty(
   descriptor: PropertyDescriptor | undefined,
 ): descriptor is PropertyDescriptor & { value: unknown } {
@@ -104,4 +114,85 @@ export function copyDenseArray(
     snapshot.push(descriptor.value);
   }
   return snapshot;
+}
+
+export function sameCapturedProperties(
+  first: ReadonlyMap<PropertyKey, unknown>,
+  second: ReadonlyMap<PropertyKey, unknown>,
+): boolean {
+  if (first.size !== second.size) {
+    return false;
+  }
+
+  for (const [key, value] of first) {
+    if (!second.has(key) || !Object.is(second.get(key), value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Captures an engine-owned graph for later checks without trusting replacements. */
+export function captureObjectGraph(root: object): CapturedObjectGraph {
+  const visited = new WeakSet<object>();
+  const nodes: Array<{
+    object: object;
+    properties: Map<PropertyKey, PropertyDescriptor & { value: unknown }>;
+  }> = [];
+
+  const visit = (value: object): void => {
+    if (visited.has(value)) {
+      return;
+    }
+    visited.add(value);
+
+    const properties = new Map<
+      PropertyKey,
+      PropertyDescriptor & { value: unknown }
+    >();
+    for (const key of Reflect.ownKeys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!isDataProperty(descriptor)) {
+        throw new TypeError("Registered state contains a non-data property");
+      }
+      properties.set(key, descriptor);
+    }
+    nodes.push({ object: value, properties });
+
+    for (const descriptor of properties.values()) {
+      if (typeof descriptor.value === "object" && descriptor.value !== null) {
+        visit(descriptor.value);
+      }
+    }
+  };
+
+  visit(root);
+  return { nodes };
+}
+
+export function matchesCapturedObjectGraph(
+  snapshot: CapturedObjectGraph,
+): boolean {
+  for (const node of snapshot.nodes) {
+    const keys = Reflect.ownKeys(node.object);
+    if (keys.length !== node.properties.size) {
+      return false;
+    }
+
+    for (const key of keys) {
+      const expected = node.properties.get(key);
+      const actual = Object.getOwnPropertyDescriptor(node.object, key);
+      if (
+        !expected ||
+        !isDataProperty(actual) ||
+        !Object.is(actual.value, expected.value) ||
+        actual.enumerable !== expected.enumerable ||
+        actual.configurable !== expected.configurable ||
+        actual.writable !== expected.writable
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }

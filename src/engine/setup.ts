@@ -8,7 +8,13 @@ import {
   type Square,
 } from "../types/game";
 import { cloneBoard, placePiece, removePiece } from "./board";
-import { copyDenseArray } from "./containers";
+import {
+  captureObjectGraph,
+  copyDenseArray,
+  matchesCapturedObjectGraph,
+  sameCapturedProperties,
+  type CapturedObjectGraph,
+} from "./containers";
 import { fromSquare, toSquare } from "./coordinates";
 import { assertValidPieceInventory, isPiece } from "./pieces";
 import { createInitialGameState } from "./game";
@@ -47,10 +53,18 @@ type CapturedPropertiesResult =
   | { ok: true; value: Map<PropertyKey, unknown> }
   | { ok: false; error: SetupError };
 
+interface SetupStateRegistration {
+  fingerprint: string;
+  objectGraph: CapturedObjectGraph;
+}
+
 const PLAYERS = ["red", "black"] as const;
 // State provenance is intentionally tied to object identity in this process.
 const legitimateStates = new WeakSet<SetupGameState>();
-const legitimateStateSnapshots = new WeakMap<SetupGameState, string>();
+const legitimateStateSnapshots = new WeakMap<
+  SetupGameState,
+  SetupStateRegistration
+>();
 const FIXED_PAWN_SQUARES: Record<PlayerColor, readonly Square[]> = {
   red: ["a3", "b3", "c3", "d3", "e4", "f4", "g4", "h4"],
   black: ["a5", "b5", "c5", "d5", "e6", "f6", "g6", "h6"],
@@ -349,17 +363,33 @@ function captureSetupSnapshot(value: unknown): SnapshotResult {
     };
   }
 
-  return {
-    ok: true,
-    value: {
-      board: board.value,
-      activePlayer,
-      phase,
-      moveNumber,
-      inventory: inventory.value,
-      setup: setup.value,
-    },
+  const snapshot: SetupGameState = {
+    board: board.value,
+    activePlayer,
+    phase,
+    moveNumber,
+    inventory: inventory.value,
+    setup: setup.value,
   };
+  const currentState = captureRecord(value, "state", [
+    "board",
+    "activePlayer",
+    "phase",
+    "moveNumber",
+    "inventory",
+    "setup",
+  ]);
+  if (!currentState.ok) {
+    return currentState;
+  }
+  if (!sameCapturedProperties(state.value, currentState.value)) {
+    return {
+      ok: false,
+      error: makeError("invalid-state", "Setup state changed during inspection"),
+    };
+  }
+
+  return { ok: true, value: snapshot };
 }
 
 function encodeFingerprintString(value: string): string {
@@ -413,8 +443,12 @@ function registerState(state: SetupGameState): SetupError | null {
     return stateError;
   }
 
+  const registration: SetupStateRegistration = {
+    fingerprint: stateFingerprint(snapshot.value),
+    objectGraph: captureObjectGraph(state),
+  };
   legitimateStates.add(state);
-  legitimateStateSnapshots.set(state, stateFingerprint(snapshot.value));
+  legitimateStateSnapshots.set(state, registration);
   return null;
 }
 
@@ -529,6 +563,16 @@ function validateSetupState(state: SetupGameState): SnapshotResult {
       ),
     };
   }
+  const registration = legitimateStateSnapshots.get(state);
+  if (!registration) {
+    return {
+      ok: false,
+      error: makeError(
+        "invalid-state",
+        "Setup state was not created by this setup engine",
+      ),
+    };
+  }
   const snapshot = captureSetupSnapshot(state);
   if (!snapshot.ok) {
     return snapshot;
@@ -537,7 +581,16 @@ function validateSetupState(state: SetupGameState): SnapshotResult {
   if (stateError) {
     return { ok: false, error: stateError };
   }
-  if (legitimateStateSnapshots.get(state) !== stateFingerprint(snapshot.value)) {
+  if (registration.fingerprint !== stateFingerprint(snapshot.value)) {
+    return {
+      ok: false,
+      error: makeError(
+        "invalid-state",
+        "Setup state was modified after it was produced by this setup engine",
+      ),
+    };
+  }
+  if (!matchesCapturedObjectGraph(registration.objectGraph)) {
     return {
       ok: false,
       error: makeError(

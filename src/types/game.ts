@@ -66,10 +66,20 @@ export interface SetupGameState extends GameState {
 
 export type CapturedPieceCollections = Record<PlayerColor, Piece[]>;
 
+export type TerminalGameResult =
+  | { status: "checkmate"; winner: PlayerColor }
+  | { status: "stalemate"; winner: null };
+
+export type GameStatus =
+  | { status: "playing" }
+  | { status: "check" }
+  | TerminalGameResult;
+
 export interface GameplayState {
   board: Board;
   activePlayer: PlayerColor;
   phase: "playing" | "finished";
+  result: TerminalGameResult | null;
   moveNumber: number;
   capturedPieces: CapturedPieceCollections;
 }

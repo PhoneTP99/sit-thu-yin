@@ -48,13 +48,22 @@ requires a player in check to resolve it. The attack calculation does not
 recursively invoke move validation. Kings cannot move onto attacked squares or
 adjacent to the opposing King; capturing an opposing King remains prohibited.
 
+Milestone 4.4 adds `getLegalMoves`, `hasAnyLegalMove`, and `getGameStatus`.
+Legal moves start with the existing pseudo-legal destinations and are accepted
+only when the resulting board leaves the moving player's King safe. `getGameStatus`
+distinguishes normal play, check, checkmate, and stalemate. Checkmate records the
+opposing player as winner; stalemate records a draw. Gameplay transitions derive
+the next status from the resulting board and active player, mark terminal games
+finished, and reject subsequent moves.
+
 The move number counts completed Red/Black turns: it starts at 1, remains 1
 after Red moves, and increments after Black moves. Gameplay captures preserve
 the captured piece's original identity.
 
-Movement generation by itself remains pseudo-legal; `applyMove` adds King
-safety but does not implement checkmate, stalemate, promotion, draw detection,
-castling, en passant, AI, or gameplay UI.
+Movement generation by itself remains pseudo-legal; use the legal-move API for
+King-safe move availability. Promotion, 50-move and repetition draws,
+dead-position and agreement draws, special lone-King escape limits, castling,
+en passant, AI, online multiplayer, and gameplay UI are not implemented.
 
 Board ranks, squares, and piece inventories are validated from own data
 property descriptors before the engine uses a snapshot. JavaScript Proxy

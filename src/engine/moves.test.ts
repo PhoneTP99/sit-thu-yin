@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cloneBoard } from "./board";
 import { fromSquare } from "./coordinates";
+import * as legalMoveEngine from "./legalMoves";
 import {
   applyMove,
   createGameplayState,
@@ -115,6 +116,25 @@ function createPlayingState(
   );
 }
 
+function createRookKnightMateState(): GameplayState {
+  return createPlayingState({
+    red: {
+      kingSquare: "b1",
+      generalSquare: "c1",
+      rookSquares: ["a1", "h1"],
+      elephantSquares: ["d1", "e1"],
+      knightSquares: ["g2", "f1"],
+    },
+    black: {
+      kingSquare: "h8",
+      generalSquare: "g7",
+      rookSquares: ["a8", "g8"],
+      elephantSquares: ["h7", "e8"],
+      knightSquares: ["b7", "c7"],
+    },
+  });
+}
+
 function pieceAt(
   state: SetupGameState | GameplayState,
   square: Square,
@@ -179,6 +199,7 @@ describe("gameplay state creation", () => {
     const state = unwrapGameplay(createGameplayState(setupState));
 
     expect(state.phase).toBe("playing");
+    expect(state.result).toBeNull();
     expect(state.activePlayer).toBe("red");
     expect(state.moveNumber).toBe(1);
     expect(state.capturedPieces).toEqual({ red: [], black: [] });
@@ -210,6 +231,31 @@ describe("gameplay state creation", () => {
       error: { code: "invalid-state" },
     });
   });
+
+  it("rejects setup mutation during gameplay snapshot capture", () => {
+    const setupState = createStartedSetupState();
+    let ownKeysCalls = 0;
+    setupState.board = new Proxy(setupState.board, {
+      ownKeys(target) {
+        ownKeysCalls += 1;
+        if (ownKeysCalls === 1) {
+          setupState.activePlayer = "black";
+        }
+        return Reflect.ownKeys(target);
+      },
+    });
+
+    const result = createGameplayState(setupState);
+
+    expect(ownKeysCalls).toBeGreaterThanOrEqual(1);
+    expect(setupState.activePlayer).toBe("black");
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "invalid-state" },
+    });
+    expect(result.ok).toBe(false);
+  });
+
 });
 
 describe("move execution", () => {
@@ -253,6 +299,8 @@ describe("move execution", () => {
   it("keeps Red first, switches players, and counts completed Red/Black turns", () => {
     const initial = createPlayingState();
     expect(initial.activePlayer).toBe("red");
+    expect(initial.phase).toBe("playing");
+    expect(initial.result).toBeNull();
     expect(initial.moveNumber).toBe(1);
 
     const afterRed = move(initial, "a3", "a4");
@@ -580,6 +628,8 @@ describe("move execution", () => {
   it("requires a Red response to check and permits blocking the Rook line", () => {
     const state = createRedRookCheckState();
     expect(isKingInCheck(state.board, "red")).toBe(true);
+    expect(state.phase).toBe("playing");
+    expect(state.result).toBeNull();
     const snapshot = JSON.stringify(state);
 
     expect(applyMove(state, "e2", "g3")).toMatchObject({
@@ -683,9 +733,210 @@ describe("move execution", () => {
     });
     expect(JSON.stringify(state)).toBe(snapshot);
   });
+
+  it("records checkmate after a legal move and rejects all further moves", () => {
+    let state = createRookKnightMateState();
+    state = move(state, "h4", "h5");
+    state = move(state, "a5", "a4");
+    state = move(state, "g4", "g5");
+    state = move(state, "h6", "g5");
+    state = move(state, "g2", "e3");
+    state = move(state, "b5", "b4");
+    state = move(state, "e3", "d5");
+    state = move(state, "e6", "e5");
+    state = move(state, "d5", "f6");
+    state = move(state, "c5", "c4");
+    state = move(state, "h5", "g6");
+    state = move(state, "a4", "b3");
+    state = move(state, "h1", "h4");
+    state = move(state, "e5", "f4");
+    const originalSnapshot = JSON.stringify(state);
+
+    expect(state.activePlayer).toBe("red");
+    expect(isKingInCheck(state.board, "black")).toBe(false);
+    const result = applyMove(state, "h4", "h7");
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error(`Expected the mating Rook move, got ${result.error.code}`);
+    }
+    const finished = result.state;
+    expect(finished.phase).toBe("finished");
+    expect(finished.result).toEqual({ status: "checkmate", winner: "red" });
+    expect(finished.activePlayer).toBe("black");
+    expect(isKingInCheck(finished.board, "black")).toBe(true);
+    expect(JSON.stringify(state)).toBe(originalSnapshot);
+
+    const finishedSnapshot = JSON.stringify(finished);
+    expect(applyMove(finished, "h8", "h7")).toMatchObject({
+      ok: false,
+      error: { code: "game-finished" },
+    });
+    expect(JSON.stringify(finished)).toBe(finishedSnapshot);
+  });
+
+  it("records a stalemate result and rejects subsequent moves", () => {
+    const state = createPlayingState();
+    const statusSpy = vi
+      .spyOn(legalMoveEngine, "getGameStatus")
+      .mockReturnValue({ status: "stalemate", winner: null });
+    const originalSnapshot = JSON.stringify(state);
+
+    try {
+      const result = applyMove(state, "a3", "a4");
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) {
+        throw new Error(
+          `Expected the move to end in stalemate, got ${result.error.code}`,
+        );
+      }
+      const statusCall = statusSpy.mock.calls[0];
+      if (!statusCall) {
+        throw new Error("Expected the resulting position to be evaluated");
+      }
+      const [resultingBoard, nextPlayer] = statusCall;
+      expect(nextPlayer).toBe("black");
+      expect(resultingBoard[fromSquare("a3").row][fromSquare("a3").col]).toBeNull();
+      expect(
+        resultingBoard[fromSquare("a4").row][fromSquare("a4").col],
+      ).toMatchObject({ type: "pawn", color: "red" });
+      const finished = result.state;
+      expect(finished.phase).toBe("finished");
+      expect(finished.result).toEqual({ status: "stalemate", winner: null });
+      expect(applyMove(finished, "e7", "g8")).toMatchObject({
+        ok: false,
+        error: { code: "game-finished" },
+      });
+      expect(JSON.stringify(state)).toBe(originalSnapshot);
+    } finally {
+      statusSpy.mockRestore();
+    }
+  });
 });
 
 describe("invalid moves and state integrity", () => {
+  it("rejects a state whose phase changes during nested Proxy inspection", () => {
+    const state = createPlayingState();
+    let trapCalled = false;
+    state.board = new Proxy(state.board, {
+      ownKeys(target) {
+        if (!trapCalled) {
+          trapCalled = true;
+          state.phase = "finished";
+        }
+        return Reflect.ownKeys(target);
+      },
+    });
+
+    const result = applyMove(state, "a3", "a4");
+
+    expect(trapCalled).toBe(true);
+    expect(state.phase).toBe("finished");
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "invalid-state" },
+    });
+    expect(result.ok).toBe(false);
+    expect(pieceAt(state, "a3")).toMatchObject({
+      type: "pawn",
+      color: "red",
+    });
+  });
+
+  it("rejects result metadata changed during nested Proxy inspection", () => {
+    const state = createPlayingState();
+    let trapCalled = false;
+    state.board = new Proxy(state.board, {
+      ownKeys(target) {
+        if (!trapCalled) {
+          trapCalled = true;
+          state.result = { status: "checkmate", winner: "black" };
+        }
+        return Reflect.ownKeys(target);
+      },
+    });
+
+    const result = applyMove(state, "a3", "a4");
+
+    expect(trapCalled).toBe(true);
+    expect(state.result).toEqual({ status: "checkmate", winner: "black" });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "invalid-state" },
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("rejects board data changed after part of the snapshot was captured", () => {
+    const state = createPlayingState();
+    const originalA8Id = state.board[0][0]?.id;
+    const originalH8Id = state.board[0][7]?.id;
+    let trapCalled = false;
+    state.board[1] = new Proxy(state.board[1], {
+      ownKeys(target) {
+        if (!trapCalled) {
+          trapCalled = true;
+          const a8Piece = state.board[0][0];
+          const h8Piece = state.board[0][7];
+          state.board[0][0] = h8Piece;
+          state.board[0][7] = a8Piece;
+        }
+        return Reflect.ownKeys(target);
+      },
+    });
+
+    const result = applyMove(state, "a3", "a4");
+
+    expect(trapCalled).toBe(true);
+    expect(state.board[0][0]?.id).toBe(originalH8Id);
+    expect(state.board[0][7]?.id).toBe(originalA8Id);
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "invalid-state" },
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("rejects captured-piece data changed during nested Proxy inspection", () => {
+    const state = move(createPlayingState(), "e4", "d5");
+    const capturedPiece = state.capturedPieces.black[0];
+    if (!capturedPiece) {
+      throw new Error("Expected the captured Black Pawn");
+    }
+    let trapCalled = false;
+    state.capturedPieces.black[0] = new Proxy(capturedPiece, {
+      ownKeys(target) {
+        if (!trapCalled) {
+          trapCalled = true;
+          state.capturedPieces.black[0] = {
+            ...target,
+            id: "reentrant-capture-change",
+          };
+        }
+        return Reflect.ownKeys(target);
+      },
+    });
+
+    const result = applyMove(state, "a7", "a6");
+
+    expect(trapCalled).toBe(true);
+    expect(state.capturedPieces.black[0]?.id).toBe(
+      "reentrant-capture-change",
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "invalid-state" },
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("still accepts normal moves from an unchanged registered state", () => {
+    const state = createPlayingState();
+
+    expect(applyMove(state, "a3", "a4")).toMatchObject({ ok: true });
+  });
+
   it.each([
     { name: "empty source", from: "a4", to: "a5", code: "empty-source" },
     { name: "inactive player", from: "a7", to: "b8", code: "wrong-player" },

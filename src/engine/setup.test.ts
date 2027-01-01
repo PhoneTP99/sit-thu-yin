@@ -913,6 +913,33 @@ describe("setup state provenance and snapshot integrity", () => {
     expectIndependentSnapshot(completeBlack, playing);
   });
 
+  it("rejects setup transitions when metadata changes during Proxy inspection", () => {
+    const state = createInitialSetupState();
+    const general = getAvailableSetupPieces(state, "red").find(
+      (piece) => piece.type === "general",
+    )!;
+    let trapCalled = false;
+    state.board = new Proxy(state.board, {
+      ownKeys(target) {
+        if (!trapCalled) {
+          trapCalled = true;
+          state.activePlayer = "black";
+        }
+        return Reflect.ownKeys(target);
+      },
+    });
+
+    const result = placeSetupPiece(state, "red", general.id, "a2");
+
+    expect(trapCalled).toBe(true);
+    expect(state.activePlayer).toBe("black");
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "invalid-state" },
+    });
+    expect(getPieceAt(state, "a2")).toBeNull();
+  });
+
   it("isolates setup, board, and nested piece mutations between snapshots", () => {
     const initial = createInitialSetupState();
     const general = getAvailableSetupPieces(initial, "red").find(

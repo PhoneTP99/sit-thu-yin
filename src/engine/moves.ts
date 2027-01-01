@@ -3,14 +3,23 @@ import {
   type Board,
   type CapturedPieceCollections,
   type GameplayState,
+  type GameStatus,
   type Piece,
   type PlayerColor,
   type SetupGameState,
   type Square,
+  type TerminalGameResult,
 } from "../types/game";
 import { cloneBoard } from "./board";
-import { copyDenseArray } from "./containers";
+import {
+  captureObjectGraph,
+  copyDenseArray,
+  matchesCapturedObjectGraph,
+  sameCapturedProperties,
+  type CapturedObjectGraph,
+} from "./containers";
 import { fromSquare } from "./coordinates";
+import { getGameStatus } from "./legalMoves";
 import { canMovePiece, isKingInCheck } from "./movement";
 import {
   assertValidPieceInventory,
@@ -48,9 +57,14 @@ type PropertiesResult =
   | { ok: true; value: Map<PropertyKey, unknown> }
   | { ok: false; error: MoveError };
 
+interface GameplayStateRegistration {
+  fingerprint: string;
+  objectGraph: CapturedObjectGraph;
+}
+
 const PLAYERS = ["red", "black"] as const;
 const legitimateGameplayStates = new WeakSet<object>();
-const gameplayStateSnapshots = new WeakMap<object, string>();
+const gameplayStateSnapshots = new WeakMap<object, GameplayStateRegistration>();
 
 function failure(code: MoveErrorCode, message: string): GameplayResult {
   return { ok: false, error: { code, message } };
@@ -232,8 +246,61 @@ function captureCapturedPieces(
   return { ok: true, value: capturedPieces };
 }
 
+function captureTerminalResult(
+  value: unknown,
+): InspectionResult<TerminalGameResult | null> {
+  if (value === null) {
+    return { ok: true, value: null };
+  }
+
+  const result = captureRecord(value, "result", ["status", "winner"]);
+  if (!result.ok) {
+    return result;
+  }
+
+  const status = result.value.get("status");
+  const winner = result.value.get("winner");
+  if (status === "checkmate" && isPlayerColor(winner)) {
+    return {
+      ok: true,
+      value: { status, winner },
+    };
+  }
+  if (status === "stalemate" && winner === null) {
+    return {
+      ok: true,
+      value: { status, winner },
+    };
+  }
+  return inspectionFailure("invalid-state", "Gameplay result is malformed");
+}
+
 function isPlayerColor(value: unknown): value is PlayerColor {
   return value === "red" || value === "black";
+}
+
+function getTerminalFields(
+  status: GameStatus,
+): Pick<GameplayState, "phase" | "result"> {
+  if (status.status === "checkmate") {
+    return {
+      phase: "finished",
+      result: {
+        status: "checkmate",
+        winner: status.winner,
+      },
+    };
+  }
+  if (status.status === "stalemate") {
+    return {
+      phase: "finished",
+      result: {
+        status: "stalemate",
+        winner: null,
+      },
+    };
+  }
+  return { phase: "playing", result: null };
 }
 
 function validateGameplaySnapshot(
@@ -248,6 +315,17 @@ function validateGameplaySnapshot(
     return {
       code: "invalid-state",
       message: "Gameplay state contains invalid metadata",
+    };
+  }
+  if (
+    (state.phase === "playing" && state.result !== null) ||
+    (state.phase === "finished" && state.result === null) ||
+    (state.result?.status === "checkmate" &&
+      state.result.winner === state.activePlayer)
+  ) {
+    return {
+      code: "invalid-state",
+      message: "Gameplay phase and result are inconsistent",
     };
   }
 
@@ -311,6 +389,7 @@ function captureGameplayState(value: unknown): InspectionResult<GameplayState> {
     "board",
     "activePlayer",
     "phase",
+    "result",
     "moveNumber",
     "capturedPieces",
   ]);
@@ -327,6 +406,10 @@ function captureGameplayState(value: unknown): InspectionResult<GameplayState> {
   );
   if (!capturedPieces.ok) {
     return capturedPieces;
+  }
+  const result = captureTerminalResult(state.value.get("result"));
+  if (!result.ok) {
+    return result;
   }
 
   const activePlayer = state.value.get("activePlayer");
@@ -349,12 +432,30 @@ function captureGameplayState(value: unknown): InspectionResult<GameplayState> {
     board: board.value,
     activePlayer,
     phase,
+    result: result.value,
     moveNumber,
     capturedPieces: capturedPieces.value,
   };
   const validationError = validateGameplaySnapshot(snapshot);
   if (validationError) {
     return { ok: false, error: validationError };
+  }
+  const currentState = captureRecord(value, "gameplay state", [
+    "board",
+    "activePlayer",
+    "phase",
+    "result",
+    "moveNumber",
+    "capturedPieces",
+  ]);
+  if (!currentState.ok) {
+    return currentState;
+  }
+  if (!sameCapturedProperties(state.value, currentState.value)) {
+    return inspectionFailure(
+      "invalid-state",
+      "Gameplay state changed during inspection",
+    );
   }
   return { ok: true, value: snapshot };
 }
@@ -366,6 +467,9 @@ function gameplayFingerprint(state: GameplayState): string {
   return JSON.stringify([
     state.phase,
     state.activePlayer,
+    state.result === null
+      ? null
+      : [state.result.status, state.result.winner],
     state.moveNumber,
     state.board.map((row) => row.map(encodePiece)),
     state.capturedPieces.red.map(encodePiece),
@@ -378,8 +482,12 @@ function registerGameplayState(state: GameplayState): MoveError | null {
   if (!snapshot.ok) {
     return snapshot.error;
   }
+  const registration: GameplayStateRegistration = {
+    fingerprint: gameplayFingerprint(snapshot.value),
+    objectGraph: captureObjectGraph(state),
+  };
   legitimateGameplayStates.add(state);
-  gameplayStateSnapshots.set(state, gameplayFingerprint(snapshot.value));
+  gameplayStateSnapshots.set(state, registration);
   return null;
 }
 
@@ -397,14 +505,25 @@ function validateGameplayState(
     );
   }
 
+  const registration = gameplayStateSnapshots.get(state);
+  if (!registration) {
+    return inspectionFailure(
+      "invalid-state",
+      "Gameplay state was not created by this game engine",
+    );
+  }
+
   const snapshot = captureGameplayState(state);
   if (!snapshot.ok) {
     return snapshot;
   }
-  if (
-    gameplayStateSnapshots.get(state) !==
-    gameplayFingerprint(snapshot.value)
-  ) {
+  if (gameplayFingerprint(snapshot.value) !== registration.fingerprint) {
+    return inspectionFailure(
+      "invalid-state",
+      "Gameplay state was modified after it was produced by this game engine",
+    );
+  }
+  if (!matchesCapturedObjectGraph(registration.objectGraph)) {
     return inspectionFailure(
       "invalid-state",
       "Gameplay state was modified after it was produced by this game engine",
@@ -450,6 +569,7 @@ function gameplaySnapshotFromSetup(
     board: board.value,
     activePlayer: "red",
     phase: "playing",
+    result: null,
     moveNumber: 1,
     capturedPieces: { red: [], black: [] },
   };
@@ -491,7 +611,13 @@ export function createGameplayState(
     return { ok: false, error: snapshot.error };
   }
 
-  const state = snapshot.value;
+  const initialState = snapshot.value;
+  const state: GameplayState = {
+    ...initialState,
+    ...getTerminalFields(
+      getGameStatus(initialState.board, initialState.activePlayer),
+    ),
+  };
   const registrationError = registerGameplayState(state);
   if (registrationError) {
     return { ok: false, error: registrationError };
@@ -567,10 +693,12 @@ export function applyMove(
     capturedPieces[destinationPiece.color].push({ ...destinationPiece });
   }
 
+  const nextActivePlayer =
+    snapshot.activePlayer === "red" ? "black" : "red";
   const nextState: GameplayState = {
     board: simulatedBoard,
-    activePlayer: snapshot.activePlayer === "red" ? "black" : "red",
-    phase: "playing",
+    activePlayer: nextActivePlayer,
+    ...getTerminalFields(getGameStatus(simulatedBoard, nextActivePlayer)),
     moveNumber:
       snapshot.activePlayer === "black"
         ? snapshot.moveNumber + 1
